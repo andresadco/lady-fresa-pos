@@ -1512,6 +1512,19 @@ async function abrirTurnoDB(user) {
       else rows=await buscar(); // otra tablet lo abrió al mismo tiempo
     }
     if(Array.isArray(rows)&&rows.length){
+      // Turno abierto de un día anterior y sin ninguna venta (se abrió solo al volver a entrar después del corte):
+      // se reutiliza como turno de hoy, en vez de pedir un corte en ceros.
+      try{
+        if(rows[0].created_at && fechaMX(rows[0].created_at)!==fechaMX()){
+          const rv=await fetch(SB_URL+'/rest/v1/orders?turno_id=eq.'+rows[0].id+'&select=id&limit=1',{headers:{apikey:SB_KEY,Authorization:'Bearer '+SB_KEY}});
+          const vacio=rv.ok?await rv.json():null;
+          if(Array.isArray(vacio)&&!vacio.length){
+            const ahora=new Date().toISOString();
+            const rp=await sbPatch('turnos','id=eq.'+rows[0].id+'&cerrado_at=is.null',{created_at:ahora,cajero_id:user.id,cajero_name:user.name});
+            if(rp.ok){ rows[0].created_at=ahora; rows[0].cajero_name=user.name; }
+          }
+        }
+      }catch(e){ console.warn('[Turno vacío]',e); }
       turnoId=rows[0].id; turnoStartTime=new Date(rows[0].created_at||Date.now()); turnoAbiertoPor=rows[0].cajero_name||user.name;
       localStorage.setItem(key,turnoId);
       _cortePendiente=fechaMX(turnoStartTime)!==fechaMX()?fmtMX(turnoStartTime):null;
@@ -3218,7 +3231,10 @@ function renderCierreModal(){
   denomCount={};
 
   document.getElementById('cierre-body').innerHTML=`
-
+    ${d.total_ordenes===0?`<div style="background:#FDF6F7;border:1.5px solid #A6182E;border-radius:14px;padding:12px 14px;margin-bottom:12px;">
+      <div style="font-size:13px;color:var(--text);line-height:1.45;margin-bottom:10px;"><b>Este turno no tiene ventas.</b> Si ya hiciste el corte de hoy, <b>ya quedó guardado</b>: no hay que repetirlo. Si no salió el papel, imprímelo aquí.</div>
+      <button onclick="reimprimirUltimoCorte()" style="width:100%;height:46px;background:#fff;color:#A6182E;border:1.5px solid #A6182E;border-radius:12px;font-weight:700;font-size:14px;cursor:pointer;font-family:'DM Sans',sans-serif;">🖨️ Reimprimir el último corte</button>
+    </div>`:''}
     <div class="cierre-kpi-grid">
       <div class="cierre-kpi"><div class="cierre-kpi-label">Total vendido</div><div class="cierre-kpi-val" style="color:var(--red)">${fmtD(d.total_ventas)}</div></div>
       <div class="cierre-kpi"><div class="cierre-kpi-label">Órdenes</div><div class="cierre-kpi-val">${d.total_ordenes}</div></div>
@@ -3552,8 +3568,40 @@ async function enviarXMLImpresora(xml){
 }
 async function imprimirCorte(cd){
   if(!printerListo()){ showToast('🖨️ Esta pantalla no tiene impresora: el corte se guardó pero no se imprimió'); return; }
-  try{ const r=await enviarXMLImpresora(buildCorteXML(cd)); if(!r.ok) showToast('⚠️ No se pudo imprimir el corte. Usa "Reimprimir corte".'); }
+  if(!cd){ showToast('No hay corte para imprimir'); return; }
+  // RawBT se abre con un "toque": si ya pasó mucho desde el último toque, Chrome no deja abrirlo solo
+  const sinToque=printerMode()==='rawbt' && navigator.userActivation && !navigator.userActivation.isActive;
+  try{ const r=await enviarXMLImpresora(buildCorteXML(cd)); if(!r.ok) showToast('⚠️ No se pudo imprimir el corte. Usa "Reimprimir corte".'); else if(sinToque) showToast('🖨️ Si no salió el corte, toca "Reimprimir corte"'); }
   catch(e){ showToast('⚠️ No se pudo imprimir el corte'); }
+}
+// Reimprime el último corte ya cerrado de la sucursal (por si no salió el papel): los datos salen de la base
+async function reimprimirUltimoCorte(){
+  const suc=currentUser?.sucursal||'Principal';
+  showToast('Buscando el último corte…');
+  try{
+    const ts=await sbGet('turnos','sucursal=eq.'+encodeURIComponent(suc)+'&cerrado_at=not.is.null&total_ordenes=gt.0&select=*&order=cerrado_at.desc&limit=1');
+    if(!Array.isArray(ts)||!ts.length){ showToast('No encontré un corte anterior de '+suc); return; }
+    const t=ts[0], n=v=>parseFloat(v)||0;
+    const [os,ap]=await Promise.all([
+      sbGet('orders','turno_id=eq.'+t.id+'&status=neq.cancelada&select=canal,pay_method,pago_plataforma'),
+      sbGet('aperturas_caja','turno_id=eq.'+t.id+'&select=motivo,created_at,usuario&order=id'),
+    ]);
+    let apps=0,enLinea=0;
+    (Array.isArray(os)?os:[]).forEach(o=>{ const pl=n(o.pago_plataforma); if(o.canal==='web'||o.pay_method==='en_linea') enLinea+=pl; else apps+=pl; });
+    const cd={
+      sucursal:t.sucursal, cajero_name:t.cajero_name, cerrado_por:t.cerrado_por||t.cajero_name,
+      inicio:t.created_at, fin:t.cerrado_at, cerrado_at:t.cerrado_at,
+      total_ventas:n(t.total_ventas), total_ordenes:t.total_ordenes||0, ticket_promedio:n(t.ticket_promedio),
+      efectivo:n(t.efectivo), tarjeta:n(t.tarjeta), transferencia:n(t.transferencia), apps, en_linea:enLinea,
+      total_iva:n(t.total_iva), productos:Array.isArray(t.productos)?t.productos:[],
+      retiros:Array.isArray(t.retiros)?t.retiros:[], total_retiros:n(t.total_retiros),
+      fondo_inicial:n(t.fondo_inicial), conteo_fisico:n(t.conteo_fisico), diferencia_caja:n(t.diferencia_caja),
+      notas:t.notas||'', aperturas:Array.isArray(ap)?ap:[],
+    };
+    window._ultimoCorte=cd;
+    const ok=await lfConfirm({icon:'🖨️',title:'Reimprimir corte',message:'Corte de '+cd.sucursal+' del '+fmtMX(cd.cerrado_at)+' · ventas $'+cd.total_ventas.toLocaleString('es-MX')+' · '+cd.total_ordenes+' órdenes.',okText:'Imprimir',cancelText:'Cancelar'});
+    if(ok) imprimirCorte(cd);
+  }catch(e){ showToast('⚠️ No se pudo traer el último corte'); }
 }
 async function confirmarCierre(){
   window._turnoCorte=turnoId;
