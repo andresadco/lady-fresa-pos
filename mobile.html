@@ -330,12 +330,12 @@ async function entrar(){
     const r=await _f(SB_URL+'/functions/v1/lf-login',{method:'POST',headers:{'Content-Type':'application/json',...H},body:JSON.stringify({pin:_pin,origen:'ventas'})});
     const j=await r.json().catch(()=>({ok:false}));
     if(!(j&&j.ok&&j.session&&j.user)){ mostrarPin(j&&j.error==='bloqueado'?'Demasiados intentos. Espera 5 minutos.':(j&&j.error==='pin'?'PIN incorrecto':'No se pudo entrar, intenta otra vez')); return; }
-    if(!['admin','gerente','socio'].includes(j.user.role)){ mostrarPin('Este PIN no tiene acceso a las ventas'); return; }
-    lfAuthSet({...j.session,nombre:j.user.name});
+    if(!['admin','gerente','socio','inversionista'].includes(j.user.role)){ mostrarPin('Este PIN no tiene acceso a las ventas'); return; }
+    lfAuthSet({...j.session,nombre:j.user.name,rol:j.user.role,suc:j.user.sucursal}); aplicarTienda();
     document.getElementById('lf-login').style.display='none'; _pin=''; dots(); arrancar();
   }catch(e){ mostrarPin('Sin conexión. Revisa tu internet e intenta otra vez.'); }
 }
-function lfSalir(){ lfAuthSet(null); clearInterval(_poll); mostrarPin(''); }
+function lfSalir(){ const era=soloTienda(); lfAuthSet(null); clearInterval(_poll); if(era){ document.getElementById('sucs').innerHTML=''; aplicarTienda(); } mostrarPin(''); }
 
 // ═══ FECHAS EN HORA DE CDMX (aunque el cel esté en otro país). CDMX = UTC-6 todo el año.
 const MX_OFF=6*3600e3, DIA=864e5;
@@ -363,6 +363,9 @@ const fechaTxt=iso=>new Date(iso).toLocaleDateString('es-MX',{day:'numeric',mont
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const h12=h=>(h%12||12);
 
+// Inversionistas: solo ven su tienda (el servidor tampoco les entrega las demás)
+const soloTienda=()=>LF_AUTH&&LF_AUTH.rol==='inversionista'?(LF_AUTH.suc||'—'):null;
+function aplicarTienda(){ const t=soloTienda(); const c=document.getElementById('sucs'); if(t){ suc=t; c.innerHTML='<button class="on">'+esc(t)+'</button>'; } else if(!c.querySelector('button')){ suc='all'; c.innerHTML='<button class="on" onclick="setSuc(\'all\',this)">Todas</button>'; _arr=false; } }
 async function traerOrdenes(de,a){
   // El servidor entrega máximo 1,000 filas por petición: se pide por páginas hasta traer todo el periodo
   const s=suc!=='all'?`&sucursal=eq.${encodeURIComponent(suc)}`:'';
@@ -694,7 +697,7 @@ function selMes(k){ _mesSel=_mesSel===k?null:k; pintarMeses(); }
 
 // ═══ CONTROLES
 function setPeriodo(p){ periodo=p; _diaSel=null; document.querySelectorAll('.periodos button').forEach(b=>b.classList.toggle('on',b.dataset.p===p)); _ultimaId=null; cargar(true); }
-function setSuc(s,btn){ suc=s; _mesSel=null; document.querySelectorAll('#sucs button').forEach(b=>b.classList.toggle('on',b===btn)); _ultimaId=null; cargar(true); }
+function setSuc(s,btn){ if(soloTienda()) return; suc=s; _mesSel=null; document.querySelectorAll('#sucs button').forEach(b=>b.classList.toggle('on',b===btn)); _ultimaId=null; cargar(true); }
 function setFiltroPago(f,btn){ filtroPago=f; document.querySelectorAll('#o-chips button').forEach(b=>b.classList.toggle('on',b===btn)); pintarOrdenes(); }
 function setOrdenProd(o,btn){ ordenProd=o; btn.parentNode.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===btn)); pintarProductos(); }
 function irA(v){ vista=v; document.querySelectorAll('.vista').forEach(x=>x.classList.toggle('on',x.id==='vista-'+v)); document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v)); if(v==='ordenes') pintarOrdenes(); if(v==='productos') pintarProductos(); if(v==='meses'){ if(DM) pintarMeses(); cargarMeses(); } window.scrollTo({top:0}); }
@@ -712,14 +715,14 @@ async function revisarNuevas(){
 }
 async function cargarSucursales(){
   try{ const r=await fetch(`${SB_URL}/rest/v1/sucursales?select=name,pos_desde&order=name.asc`,{headers:H}); if(!r.ok) return;
-    const c=$('sucs'), L=await r.json(); SUCS=L.map(s=>s.name); const pd=L.map(s=>s.pos_desde).filter(Boolean).sort().pop(); if(pd) CORTE=Date.parse(pd+'T00:00:00Z')+MX_OFF; L.forEach(s=>{ const b=document.createElement('button'); b.textContent=s.name; b.onclick=()=>setSuc(s.name,b); c.appendChild(b); }); }catch(e){}
+    const c=$('sucs'), L=await r.json(); SUCS=L.map(s=>s.name); const pd=L.map(s=>s.pos_desde).filter(Boolean).sort().pop(); if(pd) CORTE=Date.parse(pd+'T00:00:00Z')+MX_OFF; if(soloTienda()) return; L.forEach(s=>{ const b=document.createElement('button'); b.textContent=s.name; b.onclick=()=>setSuc(s.name,b); c.appendChild(b); }); }catch(e){}
 }
 function arrancar(){
   if(!_arr){ _arr=true; cargarSucursales().then(()=>traerMetas()).then(()=>{ if(D.R) pintar(); }); }
   cargar(); clearInterval(_poll); _poll=setInterval(revisarNuevas,45000);
 }
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&LF_AUTH) cargar(); });
-if(LF_AUTH){ document.getElementById('lf-login').style.display='none'; arrancar(); } else mostrarPin('');
+if(LF_AUTH){ document.getElementById('lf-login').style.display='none'; aplicarTienda(); arrancar(); } else mostrarPin('');
 </script>
 </body>
 </html>
