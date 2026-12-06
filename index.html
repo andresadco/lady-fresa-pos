@@ -1294,6 +1294,44 @@ html,body,button,.pin-btn{touch-action:manipulation;}
 const SB_URL = 'https://ngpumyxxxlafuzcsaepy.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5ncHVteXh4eGxhZnV6Y3NhZXB5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQyNjkzNzYsImV4cCI6MjA4OTg0NTM3Nn0.u4WHkOXLrNn4WSKHJedXXNDYrCMdfaDNK8KlvJNfXLg';
 const SB_H = { 'Content-Type':'application/json', 'apikey':SB_KEY, 'Authorization':'Bearer '+SB_KEY, 'Prefer':'return=representation' };
+// ── Reloj del servidor ── La hora de ventas, cortes y pedidos NO depende del reloj de la tablet:
+// se mide la diferencia contra el servidor y se corrige. Si la tablet trae mal la hora, se avisa.
+let LF_DESFASE=0; try{ LF_DESFASE=+(localStorage.getItem('lf_desfase')||0)||0; }catch(e){}
+function lfNow(){ return Date.now()+LF_DESFASE; }
+function lfDate(){ return new Date(lfNow()); }
+let _lfRelojBase={w:Date.now(),p:performance.now()};
+async function lfSyncReloj(){
+  if(!navigator.onLine) return;
+  try{
+    const t0=Date.now(), p0=performance.now();
+    const r=await fetch(SB_URL+'/rest/v1/rpc/pos_hora',{method:'POST',headers:{'Content-Type':'application/json',apikey:SB_KEY,Authorization:'Bearer '+SB_KEY},body:'{}'});
+    if(!r.ok) return;
+    const ida=performance.now()-p0; if(ida>8000) return;
+    const srv=new Date(await r.json()).getTime(); if(!srv) return;
+    const d=Math.round(srv-(t0+ida/2));
+    LF_DESFASE=Math.abs(d)<5000?0:d;
+    try{ localStorage.setItem('lf_desfase',String(LF_DESFASE)); }catch(e){}
+    _lfRelojBase={w:Date.now(),p:performance.now()};
+    lfAvisoReloj();
+  }catch(e){}
+}
+function lfAvisoReloj(){
+  let el=document.getElementById('lf-reloj-aviso');
+  const min=Math.round(Math.abs(LF_DESFASE)/60000);
+  if(min<2){ if(el) el.remove(); return; }
+  if(!document.body) return;
+  if(!el){ el=document.createElement('div'); el.id='lf-reloj-aviso';
+    el.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:99999;background:#3a0d14;color:#fff;font:600 13px/1.35 system-ui,sans-serif;padding:8px 14px;text-align:center;';
+    document.body.appendChild(el); }
+  const txt=min>=60?(Math.floor(min/60)+' h'+(min%60?' '+(min%60)+' min':'')):(min+' min');
+  el.textContent='El reloj de esta tablet está '+(LF_DESFASE>0?'atrasado':'adelantado')+' '+txt+'. Las ventas se guardan con la hora correcta, pero hay que arreglarlo: Ajustes → Fecha y hora → Automática.';
+}
+lfSyncReloj();
+setInterval(lfSyncReloj,10*60000);
+window.addEventListener('online',lfSyncReloj);
+window.addEventListener('DOMContentLoaded',lfAvisoReloj);
+// Si alguien cambia la hora de la tablet a media jornada, se vuelve a medir de inmediato
+setInterval(()=>{ const salto=(Date.now()-_lfRelojBase.w)-(performance.now()-_lfRelojBase.p); if(Math.abs(salto)>5000){ _lfRelojBase={w:Date.now(),p:performance.now()}; lfSyncReloj(); } },15000);
 
 // ═══════════════════════════════
 // SESIÓN SEGURA: el PIN se valida en el servidor (función lf-login) y regresa una sesión real.
@@ -1347,7 +1385,7 @@ function _pagosOrden(o){
     return {ef:Number(o.pago_efectivo)||0, ta:Number(o.pago_tarjeta)||0, tr:Number(o.pago_transferencia)||0, pl:Number(o.pago_plataforma)||0};
   return _pagosDe(o);
 }
-function nowMX() { return new Date(new Date().toLocaleString('en-US',{timeZone:'America/Mexico_City'})); }
+function nowMX() { return new Date(lfDate().toLocaleString('en-US',{timeZone:'America/Mexico_City'})); }
 function fmtMX(d) { return new Date(d).toLocaleString('es-MX',{timeZone:'America/Mexico_City',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:false}); }
 function timeMX(d) { return new Date(d).toLocaleTimeString('es-MX',{timeZone:'America/Mexico_City',hour:'2-digit',minute:'2-digit',hour12:false}); }
 // MEJORA: sanitizar texto antes de inyectar en innerHTML (previene XSS)
@@ -1446,7 +1484,7 @@ let pinBuffer = '';
 let order = [];
 let orderN = parseInt(localStorage.getItem('lf_order_n_'+(currentUser?.sucursal||'x')) || '1');
 let sales = [];
-let turnoStartTime = new Date();
+let turnoStartTime = lfDate();
 let turnoId = null;
 let cierreData = null;
 let discount = 0;
@@ -1477,7 +1515,7 @@ const PERMS = {
 // ═══════════════════════════════
 // TURNO DB
 // ═══════════════════════════════
-function fechaMX(d){ return (d?new Date(d):new Date()).toLocaleDateString('en-CA',{timeZone:'America/Mexico_City'}); }
+function fechaMX(d){ return (d?new Date(d):lfDate()).toLocaleDateString('en-CA',{timeZone:'America/Mexico_City'}); }
 // Un turno abierto por sucursal: todos los que cobran en la sucursal comparten turno y el corte cubre todo.
 let turnoAbiertoPor='';
 // Si quedó abierto un turno de otro día, hay que hacer ese corte antes de cobrar
@@ -1512,7 +1550,7 @@ async function abrirTurnoDB(user) {
       else rows=await buscar(); // otra tablet lo abrió al mismo tiempo
     }
     if(Array.isArray(rows)&&rows.length){
-      turnoId=rows[0].id; turnoStartTime=new Date(rows[0].created_at||Date.now()); turnoAbiertoPor=rows[0].cajero_name||user.name;
+      turnoId=rows[0].id; turnoStartTime=new Date(rows[0].created_at||lfNow()); turnoAbiertoPor=rows[0].cajero_name||user.name;
       localStorage.setItem(key,turnoId);
       _cortePendiente=fechaMX(turnoStartTime)!==fechaMX()?fmtMX(turnoStartTime):null;
       if(_cortePendiente) setTimeout(avisoCortePendiente,1200);
@@ -1594,7 +1632,7 @@ async function cambiarSucursal(nueva){
   currentUser.sucursal=nueva;
   try{ localStorage.setItem('lf_suc_pantalla',nueva); }catch(e){}
   try{ const s=JSON.parse(localStorage.getItem('lf_session')||'{}'); if(s.user){ s.user.sucursal=nueva; localStorage.setItem('lf_session',JSON.stringify(s)); } }catch(e){}
-  turnoId=null; sales=[]; retiros=[]; turnoStartTime=new Date();
+  turnoId=null; sales=[]; retiros=[]; turnoStartTime=lfDate();
   pintarSucursal();
   showToast('📍 Ahora estás en '+nueva);
   await abrirTurnoDB(currentUser);
@@ -2641,9 +2679,9 @@ async function confirmarPago(){
   const saleData={
     idempotency_key:_ventaKey, _suc:currentUser?.sucursal||'Principal', _cajero_id:currentUser?.id||null, _cajero_name:currentUser?.name||'', _turno:turnoId||null,
     promoId:promoActiva?.id||null, promoNombre:promoActiva?.nombre||null, canjeItem:canjeItem||null,
-    id:orderN, date:new Date(), items:JSON.parse(JSON.stringify(order)), sub,desc,iva,total,
+    id:orderN, date:lfDate(), items:JSON.parse(JSON.stringify(order)), sub,desc,iva,total,
     payMethod:wpPagado()?'en_linea':payMethod,svcType,client,cambio,discount:discountMonto>0?0:discount,discountMonto:discountMonto>0?discountMonto:0,
-    cashReceived:con, paid_at:new Date().toISOString(), pagos, pagoRef:wpPagado()?('MP '+(WP.cobrando.mp||'')):pagoRef, canal:wpPagado()?'web':(svcType==='delivery'?canal:null),
+    cashReceived:con, paid_at:lfDate().toISOString(), pagos, pagoRef:wpPagado()?('MP '+(WP.cobrando.mp||'')):pagoRef, canal:wpPagado()?'web':(svcType==='delivery'?canal:null),
     loyaltyClienteId:loyaltyCliente?.id||null, loyaltyClienteQR:loyaltyCliente?.qr_code||null,
     loyaltyReq:loyaltyConfig?.sellos_requeridos||10, loyaltySellos:loyaltyCliente?((loyaltyCliente.sellos_actuales||0)-(loyaltyAplicarCanje&&loyaltyCliente.puede_canjear?(loyaltyConfig?.sellos_requeridos||10):0)+1):null,
     loyaltyCanje:!!loyaltyAplicarCanje, canjeAmt:canjeAmt||0,
@@ -3079,7 +3117,7 @@ function guardarRetiro(){
 }
 // Guarda un retiro/gasto en efectivo del turno (lo usan "Retiro de caja" y "Abrir caja → Pagar un gasto")
 function registrarRetiro(monto,motivo){
-  const retiro={ monto, motivo, hora:new Date().toISOString(), nombre:currentUser?.name||'—' };
+  const retiro={ monto, motivo, hora:lfDate().toISOString(), nombre:currentUser?.name||'—' };
   retiros.push(retiro);
   // Guardar en Supabase inmediatamente con columnas correctas
   fetch(SB_URL+'/rest/v1/gastos_operativos',{
@@ -3146,7 +3184,7 @@ function buildCierreData(){
     productos:topProds.map(([name,d])=>({name,qty:d.qty,rev:d.rev,emoji:d.emoji})),
     retiros:[...retiros],
     total_retiros:totalRetiros,
-    inicio:turnoStartTime.toISOString(), fin:new Date().toISOString(),
+    inicio:turnoStartTime.toISOString(), fin:lfDate().toISOString(),
   };
 }
 
@@ -3462,7 +3500,7 @@ async function abrirCajon(motivo){
   }catch(e){ ok=false; }
   showToast(ok?'💰 Caja abierta':'⚠️ No se pudo abrir la caja. Revisa la impresora.');
   if(!ok) return;
-  _aperturasCaja.push({motivo,hora:new Date().toISOString()});
+  _aperturasCaja.push({motivo,hora:lfDate().toISOString()});
   try{ fetch(SB_URL+'/rest/v1/aperturas_caja',{method:'POST',headers:SB_H,body:JSON.stringify({sucursal:currentUser?.sucursal||null,turno_id:turnoId||null,usuario_id:currentUser?.id||null,usuario:currentUser?.name||null,motivo})}).catch(()=>{}); }catch(e){}
 }
 let _aperturasCaja=[];
@@ -3612,7 +3650,7 @@ async function confirmarCierre(){
   cierreData.fondo_inicial=fondo;
   cierreData.conteo_fisico=conteo;
   cierreData.diferencia_caja=conteo-(fondo+cierreData.efectivo-cierreData.total_retiros);
-  cierreData.cerrado_at=new Date().toISOString();
+  cierreData.cerrado_at=lfDate().toISOString();
   cierreData.denominaciones=Object.keys(denomCount).length?{...denomCount}:null;
 
   const btn=document.getElementById('btn-cierre-ok');
@@ -3695,7 +3733,7 @@ function finalizarCierre(){
   window._cierreFinalizado=false;
   closeCierreSheet();
   retiros=[];
-  sales=[]; turnoStartTime=new Date(); turnoId=null; orderN=1;
+  sales=[]; turnoStartTime=lfDate(); turnoId=null; orderN=1;
   document.getElementById('order-num').textContent='001';
   document.getElementById('order-num-2').textContent='001';
   localStorage.removeItem('lf_session'); lfAuthSet(null);
@@ -3758,7 +3796,7 @@ function promoVigente(p){
   if(p.usos_max&&(p.usos_actuales||0)>=p.usos_max) return false;
   return true;
 }
-function horaMX(){ return new Date().toLocaleTimeString('en-GB',{timeZone:'America/Mexico_City',hour:'2-digit',minute:'2-digit',hour12:false}); }
+function horaMX(){ return lfDate().toLocaleTimeString('en-GB',{timeZone:'America/Mexico_City',hour:'2-digit',minute:'2-digit',hour12:false}); }
 function aplicarPromo(promo){
   promoActiva=promo;
   if(promo.es_monto){ discountMonto=parseFloat(promo.valor)||0; discount=0; } else { discount=parseFloat(promo.valor)||0; discountMonto=0; }
@@ -4367,14 +4405,14 @@ async function renderLaClientes(filter=''){
     const act=_laClientes.filter(c=>c.activo!==false);
     const total=act.length;
     const listosCanjear=act.filter(c=>c.sellos_actuales>=req).length;
-    const diasDe=d=>d?Math.floor((Date.now()-new Date(d))/864e5):null;
+    const diasDe=d=>d?Math.floor((lfNow()-new Date(d))/864e5):null;
     const activas=act.filter(c=>{ const d=diasDe(c.ultima_actividad||c.fecha_alta); return d!=null&&d<30; }).length;
     const dormidas=total-activas;
-    const mesMX=new Date(Date.now()-6*3600e3).toISOString().slice(0,7);
+    const mesMX=new Date(lfNow()-6*3600e3).toISOString().slice(0,7);
     const nuevas=act.filter(c=>c.fecha_alta&&new Date(new Date(c.fecha_alta).getTime()-6*3600e3).toISOString().slice(0,7)===mesMX).length;
     const suc=currentUser?.sucursal, deMiTienda=suc?act.filter(c=>c.sucursal_alta===suc).length:0;
     // Cargar conteos del mes
-    const desde=new Date(); desde.setDate(1); desde.setHours(0,0,0,0);
+    const desde=lfDate(); desde.setDate(1); desde.setHours(0,0,0,0);
     const desdeISO=desde.toISOString();
     let sellosMes=0, canjesMes=0;
     try {
@@ -4600,7 +4638,7 @@ async function laGuardarConfig(){
     premio_precio_max:parseFloat(document.getElementById('la-cfg-precio-max')?.value)||90,
     programa_nombre:document.getElementById('la-cfg-nombre').value.trim()||'Lady Lovers',
     mensaje_canje:document.getElementById('la-cfg-msg').value.trim(),
-    updated_at:new Date().toISOString(),
+    updated_at:lfDate().toISOString(),
     updated_by:currentUser?.name||'Admin'
   };
   if(payload.sellos_requeridos<1||payload.sellos_requeridos>50){
@@ -4648,8 +4686,8 @@ async function openHoy(){
   body.innerHTML='<div class="empty-state"><div class="e-icon">⏳</div><p>Cargando...</p></div>';
   openSheet('hoy');
   const suc=currentUser?.sucursal||'Balbuena';
-  const hoy=new Date().toLocaleDateString('en-CA',{timeZone:'America/Mexico_City'});
-  document.getElementById('hoy-sub').textContent=suc+' · '+new Date().toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long',timeZone:'America/Mexico_City'});
+  const hoy=lfDate().toLocaleDateString('en-CA',{timeZone:'America/Mexico_City'});
+  document.getElementById('hoy-sub').textContent=suc+' · '+lfDate().toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long',timeZone:'America/Mexico_City'});
   try{
     const desde=new Date(hoy+'T00:00:00-06:00').toISOString();
     const orders=await sbGet('orders',`sucursal=eq.${encodeURIComponent(suc)}&created_at=gte.${desde}&select=id,total,pay_method,pago_efectivo,pago_tarjeta,pago_transferencia,cajero_name,created_at,service_type&order=created_at.asc&limit=1000`);
@@ -4676,7 +4714,7 @@ function renderHoy(ords,items){
   const prods={}; items.forEach(i=>{ const k=i.product_name||'—'; prods[k]=prods[k]||{q:0,r:0}; prods[k].q+=(+i.qty||0); prods[k].r+=(+i.subtotal||0); });
   const top=Object.entries(prods).sort((a,b)=>b[1].q-a[1].q).slice(0,8); const tmax=Math.max(1,...top.map(t=>t[1].q));
   const caj={}; ords.forEach(o=>{ const k=o.cajero_name||'—'; caj[k]=(caj[k]||0)+(+o.total||0); });
-  const ahora=+new Date().toLocaleString('en-US',{hour:'numeric',hour12:false,timeZone:'America/Mexico_City'});
+  const ahora=+lfDate().toLocaleString('en-US',{hour:'numeric',hour12:false,timeZone:'America/Mexico_City'});
   document.getElementById('hoy-body').innerHTML=`
     <div class="hoy-kpis">
       <div class="hoy-kpi main"><span>Vendido hoy</span><b>${f(total)}</b></div>
@@ -5728,7 +5766,7 @@ async function cargarMeta(){
   const cfg=await sbGet('lf_ventas_config','select=meta_lunes_jueves,meta_viernes_domingo&mostrar=eq.true&sucursal=eq.'+encodeURIComponent(suc));
   const ln=document.getElementById('tb-meta-linea');
   if(!Array.isArray(cfg)||!cfg.length){ el.style.display='none'; if(ln) ln.style.display='none'; const t=document.getElementById('tb-meta-tag'); if(t) t.style.display='none'; return; }
-  const mx=new Date(Date.now()-6*3600e3), w=mx.getUTCDay();
+  const mx=new Date(lfNow()-6*3600e3), w=mx.getUTCDay();
   const meta=+(w===0||w>=5?cfg[0].meta_viernes_domingo:cfg[0].meta_lunes_jueves)||0; if(!meta){ el.style.display='none'; if(ln) ln.style.display='none'; return; }
   const ini=new Date(Date.UTC(mx.getUTCFullYear(),mx.getUTCMonth(),mx.getUTCDate())+6*3600e3).toISOString();
   const ords=await sbGet('orders','select=total&status=neq.cancelada&sucursal=eq.'+encodeURIComponent(suc)+'&created_at=gte.'+ini);
@@ -5902,7 +5940,7 @@ async function wpCargar(){
   btn.style.display=WP.estado==='off'?'none':'';
   btn.classList.toggle('pausa',WP.estado==='pausa');
   if(WP.estado==='off'){ WP.lista=[]; wpDock(); return; }
-  const desde=new Date(Date.now()-12*3600e3).toISOString();
+  const desde=new Date(lfNow()-12*3600e3).toISOString();
   const rows=await sbGet('pedidos_web','sucursal=eq.'+encodeURIComponent(suc)+'&estado=in.(nuevo,aceptado,listo)&created_at=gte.'+desde+'&order=created_at.asc&select=*');
   if(Array.isArray(rows)) WP.lista=rows;
   const nuevos=WP.lista.filter(r=>r.estado==='nuevo');
@@ -5949,7 +5987,7 @@ function wpPintar(){
   if(!WP.lista.length) h+=`<div class="wp-empty">No hay pedidos web por ahora.<br>Aquí se forman en fila y suena cuando llega uno.<br>Puedes minimizar esto y seguir cobrando.</div>`;
   else if(nNuevos) h+=`<p style="margin:0 0 10px;font-size:13px;color:var(--text-3)">Tócalos para ver el detalle. Puedes minimizar y seguir cobrando; la fila no se pierde.</p>`;
   WP.lista.forEach((r,i)=>{
-    const hace=Math.max(0,Math.round((Date.now()-new Date(r.created_at))/60000));
+    const hace=Math.max(0,Math.round((lfNow()-new Date(r.created_at))/60000));
     const enCaja=WP.cobrando&&WP.cobrando.id===r.id;
     const abierta=r.estado==='nuevo'||enCaja||WP.abiertas.has(r.id)||WP.elegir===r.id;
     const pg=wpEsPagado(r);
@@ -5975,15 +6013,15 @@ function wpPintar(){
   box.innerHTML=h+'</div>';
 }
 async function wpPatch(id,data){ const r=await sbPatch('pedidos_web','id=eq.'+id,data); if(!r||!r.ok){ showToast('No se pudo actualizar. Revisa internet.'); return false; } await wpCargar(); if(wpPanelAbierto()) wpPintar(); return true; }
-function wpAceptar(id){ const r=WP.lista.find(x=>x.id===id); const pg=wpEsPagado(r); wpPatch(id,{estado:'aceptado',aceptado_at:new Date().toISOString(),atendio:currentUser?.name||null}).then(ok=>{ if(ok){ showToast(pg?'Recibido ✓ Ya pagó: prepárala. Le avisamos que ya se está haciendo':'Recibido ✓ Le avisamos que pase a pagar'); if(pg&&!r.comanda_at) wpComanda(id); } }); }
-function wpListo(id){ wpPatch(id,{estado:'listo',listo_at:new Date().toISOString()}).then(ok=>ok&&showToast('Listo ✓ Ya le avisamos que pase')); }
+function wpAceptar(id){ const r=WP.lista.find(x=>x.id===id); const pg=wpEsPagado(r); wpPatch(id,{estado:'aceptado',aceptado_at:lfDate().toISOString(),atendio:currentUser?.name||null}).then(ok=>{ if(ok){ showToast(pg?'Recibido ✓ Ya pagó: prepárala. Le avisamos que ya se está haciendo':'Recibido ✓ Le avisamos que pase a pagar'); if(pg&&!r.comanda_at) wpComanda(id); } }); }
+function wpListo(id){ wpPatch(id,{estado:'listo',listo_at:lfDate().toISOString()}).then(ok=>ok&&showToast('Listo ✓ Ya le avisamos que pase')); }
 function wpRechazar(id){
   const r=WP.lista.find(x=>x.id===id);
   if(wpEsPagado(r)&&!confirm('Este pedido ya está pagado en línea. Si lo rechazas, se le devuelve su dinero completo automáticamente. ¿Rechazar?')) return;
   const m=prompt('¿Por qué no se puede? (lo verá la clienta)','Se nos acabó un ingrediente, pídelo directo en barra');
-  if(m===null) return; wpPatch(id,{estado:'rechazado',motivo:(m||'La tienda no pudo tomar tu pedido').slice(0,140),cerrado_at:new Date().toISOString(),atendio:currentUser?.name||null});
+  if(m===null) return; wpPatch(id,{estado:'rechazado',motivo:(m||'La tienda no pudo tomar tu pedido').slice(0,140),cerrado_at:lfDate().toISOString(),atendio:currentUser?.name||null});
 }
-function wpNoVino(id){ if(confirm('¿Marcar que no vino por su pedido?')) wpPatch(id,{estado:'vencido',motivo:'No pasó por su pedido',cerrado_at:new Date().toISOString()}); }
+function wpNoVino(id){ if(confirm('¿Marcar que no vino por su pedido?')) wpPatch(id,{estado:'vencido',motivo:'No pasó por su pedido',cerrado_at:lfDate().toISOString()}); }
 async function wpPausa(){
   const nuevo=WP.estado==='pausa'?'on':'pausa';
   const r=await sbPatch('config','key=eq.web_pedidos_'+encodeURIComponent(wpSuc()),{value:nuevo});
@@ -6055,7 +6093,7 @@ function prodQuedan(pid){ if(!(pid in LIM)||LIM[pid]===null) return null; const 
 function wpTrasPago(sale){
   setTimeout(cargarLimites,800);
   const c=WP.cobrando; WP.cobrando=null;
-  if(c) sbPatch('pedidos_web','id=eq.'+c.id,{estado:'entregado',cerrado_at:new Date().toISOString(),order_id:sale?.id||null}).then(()=>wpCargar());
+  if(c) sbPatch('pedidos_web','id=eq.'+c.id,{estado:'entregado',cerrado_at:lfDate().toISOString(),order_id:sale?.id||null}).then(()=>wpCargar());
   if(WP.apartada) setTimeout(()=>wpRegresar(),1600);
   wpDock();
 }
@@ -6069,11 +6107,11 @@ function wpTrasCancelar(){
 async function wpComanda(id,reimp){
   const r=WP.lista.find(x=>x.id===id); if(!r||!printerListo()) return false;
   if(!reimp){
-    try{ const res=await fetch(`${SB_URL}/rest/v1/pedidos_web?id=eq.${id}&comanda_at=is.null`,{method:'PATCH',headers:{...SB_H,Prefer:'return=representation'},body:JSON.stringify({comanda_at:new Date().toISOString()})});
+    try{ const res=await fetch(`${SB_URL}/rest/v1/pedidos_web?id=eq.${id}&comanda_at=is.null`,{method:'PATCH',headers:{...SB_H,Prefer:'return=representation'},body:JSON.stringify({comanda_at:lfDate().toISOString()})});
       const d=res.ok?await res.json():[]; if(!d.length) return false; r.comanda_at=d[0].comanda_at; }catch(e){ return false; }
   }
   const its=wpItems(r).map(x=>wpArmarItem(x,r.folio)).filter(Boolean); if(!its.length) return false;
-  const sale={id:r.folio,items:its,date:new Date(),svcType:'para-llevar',client:(r.nombre||'').split(' ')[0],_web:'WEB · YA PAGADO',_reprint:!!reimp};
+  const sale={id:r.folio,items:its,date:lfDate(),svcType:'para-llevar',client:(r.nombre||'').split(' ')[0],_web:'WEB · YA PAGADO',_reprint:!!reimp};
   const out=await printEpson(sale,'comanda');
   if(out&&out.ok) showToast('🖨️ Comanda del pedido web '+r.folio+(reimp?' reimpresa':' impresa: prepárala'));
   return !!(out&&out.ok);
