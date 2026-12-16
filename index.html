@@ -2998,7 +2998,8 @@ function ventaDesdeDB(o){
     items:(o._items||[]).map(i=>({name:i.product_name, qty:i.qty, unitPrice:Number(i.unit_price)||0, sel:i.toppings||{}, note:i.note||''})),
     sub:Number(o.subtotal)||0, desc:Number(o.discount_amt)||0, iva:Number(o.iva)||0, total:Number(o.total)||0,
     payMethod:o.pay_method, svcType:o.service_type, client:o.client_name||'', cambio:Number(o.change_given)||0, cashReceived:Number(o.cash_received)||0,
-    canjeAmt:Number(o.canje_monto)||0, promoNombre:o.promo_nombre||null, pagos:_pagosOrden(o), pagoRef:o.pago_ref||'' };
+    canjeAmt:Number(o.canje_monto)||0, promoNombre:o.promo_nombre||null, pagos:_pagosOrden(o), pagoRef:o.pago_ref||'',
+    idempotency_key:o.idempotency_key||null, canal:o.canal||null };   // para que la reimpresión también traiga el QR de factura
 }
 async function histReimprimir(id){
   const o=_histOrders.find(x=>x.id===id); if(!o) return;
