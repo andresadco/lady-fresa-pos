@@ -2969,6 +2969,7 @@ async function openHist(){
       <div style="font-size:12px;color:var(--text-2);">Ventas de hoy en ${sanitize(suc)}</div>
       <div style="font-family:'Lilita One',serif;font-size:26px;color:var(--red);">${fmtD(totalHoy)}</div>
     </div>`;
+    html+=`<button onclick="openCortesAnteriores()" style="width:100%;height:44px;margin-bottom:10px;border-radius:12px;border:1.5px solid var(--border-2);background:var(--surface);font-weight:700;font-family:DM Sans,sans-serif;font-size:14px;cursor:pointer;">🧾 Cortes anteriores · reimprimir</button>`;
     if(retiList.length){
       html+=`<div style="background:#FDF3DC;border-radius:12px;padding:12px 16px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;">
         <div style="font-size:12px;color:#92400E;">Retiros del día</div>
@@ -3580,6 +3581,7 @@ function buildCorteXML(cd){
   x+=T('LADY FRESA',{a:'center',w:2,h:2,b:true});
   x+=T('CORTE DE CAJA',{a:'center',w:2,h:1,b:true});
   x+=T(cd.sucursal||'',{a:'center',b:true});
+  if(cd.reimpresion) x+=T('* REIMPRESION *',{a:'center',b:true});
   x+=div();
   x+=line('Abrió',f(cd.inicio)); x+=line('Cerró',f(cd.cerrado_at||cd.fin));
   x+=line('Cajero(a)',_t(cd.cajero_name||'')); x+=line('Corte por',_t(cd.cerrado_por||''));
@@ -3625,6 +3627,59 @@ async function imprimirCorte(cd){
   if(!printerListo()){ showToast('🖨️ Esta pantalla no tiene impresora: el corte se guardó pero no se imprimió'); return; }
   try{ const r=await enviarXMLImpresora(buildCorteXML(cd)); if(!r.ok) showToast('⚠️ No se pudo imprimir el corte. Usa "Reimprimir corte".'); }
   catch(e){ showToast('⚠️ No se pudo imprimir el corte'); }
+}
+// ── Cortes anteriores: lista los últimos cortes cerrados de la sucursal y los reimprime ──
+let _cortesAnt=[];
+async function openCortesAnteriores(){
+  const suc=currentUser?.sucursal||'Principal';
+  document.getElementById('cortes-ant-modal')?.remove();
+  const div=document.createElement('div');
+  div.className='lf-modal'; div.id='cortes-ant-modal';
+  div.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:600;display:flex;align-items:flex-end;';
+  div.onclick=e=>{ if(e.target===div) div.remove(); };
+  div.innerHTML=`<div style="background:#fff;width:100%;max-height:80vh;overflow:auto;border-radius:20px 20px 0 0;padding:18px 16px 24px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div><div style="font-family:'Lilita One',serif;font-size:20px;color:var(--red);">Cortes anteriores</div><div style="font-size:12px;color:var(--text-3);">${sanitize(suc)} · últimos 10</div></div>
+      <button onclick="document.getElementById('cortes-ant-modal').remove()" style="border:none;background:none;font-size:22px;cursor:pointer;">✕</button>
+    </div>
+    <div id="cortes-ant-lista"><div class="empty-state"><p>Cargando...</p></div></div></div>`;
+  document.body.appendChild(div);
+  const lista=div.querySelector('#cortes-ant-lista');
+  try{
+    const t=await sbGet('turnos','sucursal=eq.'+encodeURIComponent(suc)+'&cerrado_at=not.is.null&select=*&order=cerrado_at.desc&limit=10');
+    _cortesAnt=Array.isArray(t)?t:[];
+    if(!_cortesAnt.length){ lista.innerHTML='<div class="empty-state"><p>Todavía no hay cortes cerrados en esta sucursal</p></div>'; return; }
+    const fmtD=n=>'$'+Number(n||0).toLocaleString('es-MX',{minimumFractionDigits:2});
+    lista.innerHTML=_cortesAnt.map(c=>{ const d=Number(c.diferencia_caja)||0;
+      return `<div class="hist-order" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <div style="min-width:0;"><div class="hist-head"><span class="hist-num">${fmtMX(c.cerrado_at)}</span></div>
+          <div class="hist-meta">${fmtD(c.total_ventas)} · ${c.total_ordenes||0} órdenes · ${sanitize(c.cerrado_por||c.cajero_name||'')} · ${d===0?'cuadre exacto':(d>0?'sobran ':'faltan ')+fmtD(Math.abs(d))}</div></div>
+        <button id="ca-btn-${c.id}" onclick="reimprimirCorteAnterior(${c.id})" style="flex-shrink:0;height:42px;padding:0 14px;border-radius:12px;border:1.5px solid #A6182E;background:#FDF6F7;color:#A6182E;font-weight:700;font-family:DM Sans,sans-serif;cursor:pointer;">🖨️ Imprimir</button>
+      </div>`; }).join('');
+  }catch(e){ console.error(e); lista.innerHTML='<div class="empty-state"><p>No se pudieron cargar los cortes. Revisa el internet.</p></div>'; }
+}
+async function reimprimirCorteAnterior(id){
+  const c=_cortesAnt.find(x=>x.id===id); if(!c) return;
+  if(!printerListo()){ showToast('🖨️ Esta pantalla no tiene impresora configurada'); return; }
+  const btn=document.getElementById('ca-btn-'+id); if(btn){ btn.disabled=true; btn.textContent='Imprimiendo…'; }
+  const n=v=>Number(v)||0;
+  const cd={ sucursal:c.sucursal, cajero_name:c.cajero_name, cerrado_por:c.cerrado_por, inicio:c.created_at, cerrado_at:c.cerrado_at,
+    total_ventas:n(c.total_ventas), total_ordenes:c.total_ordenes||0, ticket_promedio:n(c.ticket_promedio),
+    efectivo:n(c.efectivo), tarjeta:n(c.tarjeta), transferencia:n(c.transferencia), apps:0, en_linea:0,
+    fondo_inicial:n(c.fondo_inicial), total_retiros:n(c.total_retiros), conteo_fisico:n(c.conteo_fisico), diferencia_caja:n(c.diferencia_caja),
+    retiros:Array.isArray(c.retiros)?c.retiros:[], productos:Array.isArray(c.productos)?c.productos:[], notas:c.notas||'', aperturas:[], reimpresion:true };
+  // Apps y pago en línea no se guardan en el corte: se recalculan con las ventas de ese turno
+  try{
+    const [ords,ap]=await Promise.all([
+      sbGet('orders','turno_id=eq.'+id+'&status=neq.cancelada&select=total,pay_method,pago_efectivo,pago_tarjeta,pago_transferencia,pago_plataforma,canal'),
+      sbGet('aperturas_caja','turno_id=eq.'+id+'&select=motivo,created_at,usuario&order=id'),
+    ]);
+    if(Array.isArray(ords)) ords.forEach(o=>{ const pl=_pagosOrden(o).pl||0; if(o.canal==='web'||o.pay_method==='en_linea') cd.en_linea+=pl; else cd.apps+=pl; });
+    if(Array.isArray(ap)) cd.aperturas=ap;
+  }catch(e){}
+  try{ const r=await enviarXMLImpresora(buildCorteXML(cd)); showToast(r.ok?'🖨️ Corte enviado a la impresora':'⚠️ No se pudo imprimir el corte. Revisa la impresora e intenta de nuevo.'); }
+  catch(e){ showToast('⚠️ No se pudo imprimir el corte'); }
+  if(btn){ btn.disabled=false; btn.textContent='🖨️ Imprimir'; }
 }
 async function confirmarCierre(){
   window._turnoCorte=turnoId;
