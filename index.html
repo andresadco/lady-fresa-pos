@@ -380,6 +380,9 @@ html, body {
 .free-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .free-pill { font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 10px; background: var(--green-light); color: var(--green); transition: all 0.2s; }
 .free-pill.full { background: var(--amber-light); color: var(--amber); }
+.tops-oblig-btn { width: 100%; height: 44px; margin-bottom: 6px; border-radius: 12px; border: 1.5px dashed var(--red); background: #fff; color: var(--red); font-family: 'DM Sans', sans-serif; font-size: 14px; font-weight: 700; cursor: pointer; }
+.tops-oblig-btn.ok { border-style: solid; background: var(--red-light); color: var(--red-dark); }
+.tops-oblig-hint { font-size: 12px; color: var(--text-2); margin-bottom: 10px; }
 
 .nota-input { width: 100%; height: 60px; border: 1.5px solid var(--border-2); border-radius: 12px; padding: 10px 12px; font-family: 'DM Sans', sans-serif; font-size: 13px; resize: none; outline: none; color: var(--text); background: var(--surface); }
 .nota-input:focus { border-color: var(--red); }
@@ -1865,7 +1868,7 @@ const posCfg={};
 const GASTOS_URL='https://tnspshptvqvhhwwckzcc.supabase.co';
 async function loadPosConfig(){
   try{
-    const r=await fetch(SB_URL+'/rest/v1/config?key=in.(fondo_caja,enviar_venta_gastos,descontar_inventario,hora_cierre)',{headers:{apikey:SB_KEY,Authorization:'Bearer '+SB_KEY}});
+    const r=await fetch(SB_URL+'/rest/v1/config?key=in.(fondo_caja,enviar_venta_gastos,descontar_inventario,hora_cierre,toppings_obligatorios)',{headers:{apikey:SB_KEY,Authorization:'Bearer '+SB_KEY}});
     if(r.ok){ (await r.json()).forEach(c=>{ posCfg[c.key]=c.value; }); }
   }catch(e){}
 }
@@ -2041,7 +2044,7 @@ function openCustom(pid, editIdx=null) {
   if(p.mods.includes('Tipo de Crema')&&sel['Tipo de Crema']===null) sel['Tipo de Crema']='Crema';
   // Otros grupos de base (ej. combos: "Vaso 1 · Base") arrancan en Crema
   p.mods.forEach(m=>{ const md=MODS[m]; if(md&&md.max===1&&sel[m]===null&&md.options.some(o=>o.name==='Crema')) sel[m]='Crema'; });
-  CS={p,sel,editIdx};
+  CS={p,sel,editIdx,topOk:editIdx!==null}; // al editar, lo que ya traía se da por confirmado
   if(editIdx!==null) CS.sel=JSON.parse(JSON.stringify(order[editIdx].sel));
   document.getElementById('cust-emoji').textContent=pEmoji(p.name);
   document.getElementById('cust-name').textContent=p.name;
@@ -2120,7 +2123,7 @@ function renderCustomBody() {
       const isIncl=modKey==='Toppings Incluidos';
       if(isIncl){
         const cnt=(CS.sel[modKey]||[]).length;
-        html+=`<div class="free-bar"><span style="font-size:12px;color:var(--text-2);">Hasta 2 sin costo</span><div class="free-pill${cnt>=2?' full':''}">${cnt}/2 gratis</div></div>`;
+        html+=`<div class="free-bar"><span style="font-size:12px;color:var(--text-2);">Hasta 2 sin costo</span><div class="free-pill${cnt>=2?' full':''}">${cnt}/2 gratis</div></div><div id="tops-oblig"></div>`;
       }
       html+=`<div class="tops-grid">`;
       mod.options.forEach(o=>{
@@ -2239,6 +2242,7 @@ function toggleTop(modKey, name, soloPintar) {
   else if(cnt > 0) { for(let k=arr.length-1;k>=0;k--) if(arr[k]===name) arr.splice(k,1); }
   else { if(arr.length >= mod.max) { showToast('Máximo '+mod.max+' selecciones'); return; } arr.push(name); }
   CS.sel[modKey] = arr;
+  if(modKey === 'Toppings Incluidos') CS.topOk = false; // cambió la selección: hay que volver a confirmar si quedan menos de 2
 
   const isPrem = modKey === 'Toppings Extra Premium';
   const isShot = modKey === 'Shots Extra';
@@ -2302,10 +2306,38 @@ function calcItemPrice(){
 function updateCustomPrice(){
   document.getElementById('cust-price').textContent='$'+calcItemPrice();
   const valid=CS.p.mods.every(m=>{const mod=MODS[m];if(!mod||!mod.required) return true; if(mod.max===1) return !!CS.sel[m]; return (CS.sel[m]||[]).length>=mod.min;});
-  document.getElementById('cust-add-btn').disabled=!valid;
+  const faltan=topsFaltan();
+  const btn=document.getElementById('cust-add-btn');
+  btn.disabled=!valid||faltan;
+  btn.textContent=faltan?'FALTAN TOPPINGS':'AGREGAR';
+  pintarTopsOblig();
 }
 
+// Toppings incluidos obligatorios (config toppings_obligatorios = 'todas' o lista de sucursales):
+// no deja agregar el vaso hasta elegir los 2 gratis o confirmar que la clienta quiere menos.
+function topsObligatorios(p){
+  const v=String(posCfg.toppings_obligatorios||'').toLowerCase().trim(); if(!v) return false;
+  if(!p||!p.mods.includes('Toppings Incluidos')||p.mods.length<2||!MODS['Toppings Incluidos']) return false;
+  if(v==='todas') return true;
+  return v.split(',').map(x=>x.trim()).includes(String(currentUser?.sucursal||'').toLowerCase());
+}
+function topsFaltan(){
+  if(!CS||!topsObligatorios(CS.p)) return false;
+  return (CS.sel['Toppings Incluidos']||[]).length<2&&!CS.topOk;
+}
+function pintarTopsOblig(){
+  const el=document.getElementById('tops-oblig'); if(!el) return;
+  if(!CS||!topsObligatorios(CS.p)){ el.innerHTML=''; return; }
+  const n=(CS.sel['Toppings Incluidos']||[]).length;
+  if(n>=2){ el.innerHTML=''; return; }
+  const txt=n===0?'Sin toppings':'Solo 1 topping';
+  const hint=CS.topOk?'Confirmado: la clienta lo pidió así.':(n===0?'Elige sus 2 toppings. Si la clienta no quiere ninguno, toca este botón.':'Falta 1 topping (puede repetir el mismo). Si la clienta solo quiere uno, toca este botón.');
+  el.innerHTML=`<button type="button" class="tops-oblig-btn${CS.topOk?' ok':''}" onclick="topsConfirmar()">${CS.topOk?'✓ ':''}${txt}</button><div class="tops-oblig-hint">${hint}</div>`;
+}
+function topsConfirmar(){ CS.topOk=!CS.topOk; updateCustomPrice(); }
+
 function addToOrder(){
+  if(topsFaltan()){ showToast('Elige los 2 toppings o marca "Sin toppings"'); return; }
   const p=CS.p; const price=calcItemPrice();
   const nota=document.getElementById('cust-nota')?.value.trim()||'';
   const tags=[];
