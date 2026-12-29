@@ -662,6 +662,10 @@ html,body,button,.pin-btn{touch-action:manipulation;}
         <div><div class="page-title">Facturación</div>
         <div class="page-sub">Autofactura de clientas con el QR del ticket · facturas globales del mes (tú das el ok)</div></div>
         <div class="pg-actions">
+          <select class="form-select" id="fx-emisor" onchange="loadFacturacion()" style="max-width:260px;" aria-label="Empresa que factura">
+            <option value="groventia">Groventia · Moctezuma, Balbuena, Narvarte</option>
+            <option value="condesa">Groventia Group · Condesa</option>
+          </select>
           <select class="form-select" id="fx-mes" onchange="loadFacturacion()" style="max-width:190px;"></select>
           <button class="btn btn-secondary" onclick="loadFacturacion()">↻</button>
         </div>
@@ -696,7 +700,7 @@ html,body,button,.pin-btn{touch-action:manipulation;}
           <div><label class="form-label">Clave SAT del producto</label><input class="form-input" id="fx-clave" maxlength="8" inputmode="numeric" placeholder="90101501"><div style="font-size:11px;color:var(--text-3);margin-top:4px;">Confírmala con el contador.</div></div>
           <div><label class="form-label">Serie</label><input class="form-input" id="fx-serie" maxlength="6" placeholder="LF"></div>
         </div>
-        <label style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;"><input type="checkbox" id="fx-ticket" style="width:18px;height:18px;accent-color:#A6182E;"> Imprimir el QR de factura en los tickets</label>
+        <label id="fx-ticket-row" style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;"><input type="checkbox" id="fx-ticket" style="width:18px;height:18px;accent-color:#A6182E;"> Imprimir el QR de factura en los tickets</label>
         <div style="margin-top:14px;"><button class="btn btn-primary" onclick="fxGuardarCfg()">Guardar</button></div>
       </div>
     </div>
@@ -5243,10 +5247,12 @@ const FX_FN = SB_URL + '/functions/v1/lf-factura';
 const FX_FORMA = { '01':'💵 Efectivo', '04':'💳 Tarjeta', '03':'🏦 Transferencia / apps' };
 const fxMoney = n => '$' + Number(n||0).toLocaleString('es-MX', {minimumFractionDigits:2, maximumFractionDigits:2});
 const fxEsc = s => String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fxEm = () => document.getElementById('fx-emisor').value;
+const fxEmTxt = () => document.getElementById('fx-emisor').selectedOptions[0].text;
 let fxState = { activa:false, prueba:false, rol:'', cfg:{} };
 async function fxCall(body, blob) {
   if (LF_AUTH && LF_AUTH.expires_at*1000 - Date.now() < 90000) await lfAuthRefresh();
-  const r = await fetch(FX_FN, { method:'POST', headers:{ 'Content-Type':'application/json', apikey:SB_KEY, Authorization:'Bearer '+(LF_AUTH?LF_AUTH.access_token:SB_KEY) }, body: JSON.stringify(body) });
+  const r = await fetch(FX_FN, { method:'POST', headers:{ 'Content-Type':'application/json', apikey:SB_KEY, Authorization:'Bearer '+(LF_AUTH?LF_AUTH.access_token:SB_KEY) }, body: JSON.stringify(Object.assign({ emisor: fxEm() }, body)) });
   if (blob) return r.ok && !/json/.test(r.headers.get('Content-Type')||'') ? { ok:true, blob: await r.blob(), nombre: ((r.headers.get('Content-Disposition')||'').match(/filename="([^"]+)"/)||[])[1] } : { ok:false };
   return r.json().catch(() => ({ ok:false, error:'servidor' }));
 }
@@ -5262,9 +5268,11 @@ function fxMeses() {
 }
 async function loadFacturacion() {
   fxMeses();
+  const em = fxEm();
   const mes = document.getElementById('fx-mes').value;
   document.getElementById('fx-mes-txt').textContent = document.getElementById('fx-mes').selectedOptions[0].text;
   const [st, lista, prev] = await Promise.all([ fxCall({accion:'estado'}), fxCall({accion:'lista', periodo:mes}), fxCall({accion:'preview', periodo:mes}) ]);
+  if (em !== fxEm() || mes !== document.getElementById('fx-mes').value) return;   // cambió de empresa o mes mientras cargaba
   if (!st.ok) { document.getElementById('fx-estado').innerHTML = '<div class="card">No se pudo abrir la facturación (' + fxEsc(st.error||'') + '). Vuelve a entrar al admin.</div>'; return; }
   fxState = st;
   const c = st.cfg || {};
@@ -5273,6 +5281,7 @@ async function loadFacturacion() {
   document.getElementById('fx-clave').value = c.factura_clave_prod || '';
   document.getElementById('fx-serie').value = c.factura_serie || '';
   document.getElementById('fx-ticket').checked = c.ticket_factura === '1';
+  document.getElementById('fx-ticket-row').style.display = em === 'condesa' ? 'none' : 'flex';   // el QR se prende igual para todas
   const falta = [];
   if (!st.activa) falta.push('Conectar la cuenta de Facturapi (llave)');
   if (!/^\d{5}$/.test(c.factura_cp||'')) falta.push('C.P. del lugar de expedición');
@@ -5281,7 +5290,7 @@ async function loadFacturacion() {
   document.getElementById('fx-estado').innerHTML = `<div class="card" style="border-left:3px solid #A6182E;">
     <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;">
       <div><b>${st.activa ? (st.prueba ? '🧪 Conectada en modo prueba' : '✅ Conectada · facturas reales') : '⏳ Falta conectar Facturapi'}</b>
-      <div style="font-size:12px;color:var(--text-3);margin-top:3px;">${st.prueba ? 'Las facturas de prueba no van al SAT ni se cobran.' : (st.activa ? 'Lo que se timbre aquí ya va al SAT.' : 'Mientras no se conecte, los tickets no traen QR y nada se manda al SAT.')}</div></div>
+      <div style="font-size:12px;color:var(--text-3);margin-top:3px;">${st.prueba ? 'Las facturas de prueba no van al SAT ni se cobran.' + (em === 'condesa' ? ' Las clientas de Condesa van a poder facturar cuando conectes la llave real.' : '') : (st.activa ? 'Lo que se timbre aquí ya va al SAT.' : '' + (em === 'condesa' ? 'Mientras no se conecte, las clientas de Condesa no pueden facturar y nada se manda al SAT.' : 'Mientras no se conecte, los tickets no traen QR y nada se manda al SAT.'))}</div></div>
     </div>
     ${falta.length ? '<div style="margin-top:10px;font-size:13px;color:var(--text-2);">Pendiente:<br>' + falta.map(f => '☐ ' + fxEsc(f)).join('<br>') + '</div>' : ''}
   </div>`;
@@ -5321,7 +5330,7 @@ async function loadFacturacion() {
 }
 async function fxPreparar() {
   const mes = document.getElementById('fx-mes').value;
-  if (!confirm('¿Preparar los borradores de las facturas globales de ' + document.getElementById('fx-mes').selectedOptions[0].text + '?\n\nNo se manda nada al SAT todavía.')) return;
+  if (!confirm('¿Preparar los borradores de las facturas globales de ' + document.getElementById('fx-mes').selectedOptions[0].text + ' de ' + fxEmTxt() + '?\n\nNo se manda nada al SAT todavía.')) return;
   const r = await fxCall({ accion:'preparar', periodo:mes });
   if (!r.ok) { toast('⚠ No se pudo: ' + (r.error||'')); return; }
   toast(r.borradores.length ? '✓ ' + r.borradores.length + ' borradores listos para revisar' : 'No hay ventas sin facturar en ese mes');
@@ -5330,7 +5339,7 @@ async function fxPreparar() {
 async function fxTimbrar(id, forma, total) {
   if (!fxState.activa) { toast('⚠ Primero hay que conectar Facturapi'); return; }
   const real = !fxState.prueba;
-  if (!confirm((real ? '⚠ FACTURA REAL · se manda al SAT\n\n' : '🧪 Modo prueba\n\n') + 'Timbrar la factura global de ' + (FX_FORMA[forma]||forma) + ' por ' + fxMoney(total) + '?')) return;
+  if (!confirm((real ? '⚠ FACTURA REAL · se manda al SAT\n\n' : '🧪 Modo prueba\n\n') + 'Timbrar la factura global de ' + (FX_FORMA[forma]||forma) + ' por ' + fxMoney(total) + '\nEmpresa: ' + fxEmTxt() + '?')) return;
   toast('Timbrando…');
   const r = await fxCall({ accion:'timbrar', id });
   if (r.ok) toast('✓ Timbrada' + (r.quitados ? ' · se quitaron ' + r.quitados + ' tickets que ya se habían facturado' : ''));
@@ -5359,11 +5368,11 @@ async function fxBajar(id, tipo) {
 async function fxGuardarLlave() {
   const el = document.getElementById('fx-llave'), k = el.value.trim();
   if (!/^sk_(test|live)_/.test(k)) { toast('⚠ La llave empieza con sk_test_ o sk_live_'); return; }
-  if (k.startsWith('sk_live_') && !confirm('⚠ Esta es la llave REAL: lo que se timbre irá al SAT. ¿Conectar?')) return;
+  if (!confirm((k.startsWith('sk_live_') ? '⚠ Esta es la llave REAL: lo que se timbre irá al SAT.\n\n' : '') + '¿Conectar esta llave a ' + fxEmTxt() + '?')) return;
   toast('Revisando la llave…');
   const r = await fxCall({ accion:'llave', llave:k });
   el.value = '';
-  toast(r.ok ? (r.prueba ? '✓ Conectada en modo prueba' : '✓ Conectada · facturas reales') : (r.error === 'invalida' ? '⚠ Facturapi no aceptó esa llave' : '⚠ No se pudo (' + (r.error||'') + ')'));
+  toast(r.ok ? (r.prueba ? '✓ Conectada en modo prueba' : '✓ Conectada · facturas reales') : (r.error === 'otra_empresa' ? '⚠ Esa llave es de la otra empresa' : r.error === 'invalida' ? '⚠ Facturapi no aceptó esa llave' : '⚠ No se pudo (' + (r.error||'') + ')'));
   if (r.ok) loadFacturacion();
 }
 async function fxGuardarCfg() {
@@ -5371,8 +5380,12 @@ async function fxGuardarCfg() {
   if (cp && !/^\d{5}$/.test(cp)) { toast('⚠ El C.P. son 5 números'); return; }
   if (clave && !/^\d{8}$/.test(clave)) { toast('⚠ La clave SAT son 8 números'); return; }
   const tk = document.getElementById('fx-ticket').checked;
-  if (tk && !fxState.activa) { toast('⚠ Primero hay que conectar Facturapi; si no, el QR llevaría a una página sin facturación'); document.getElementById('fx-ticket').checked = false; return; }
-  const ok = await sbUpsertConfig([
+  if (tk && fxEm() !== 'condesa' && !fxState.activa) { toast('⚠ Primero hay que conectar Facturapi; si no, el QR llevaría a una página sin facturación'); document.getElementById('fx-ticket').checked = false; return; }
+  const desde = document.getElementById('fx-desde').value || '', serie = document.getElementById('fx-serie').value.trim().toUpperCase();
+  const ok = await sbUpsertConfig(fxEm() === 'condesa' ? [
+    { key:'factura_condesa_desde', value: desde }, { key:'factura_condesa_cp', value: cp },
+    { key:'factura_condesa_clave_prod', value: clave }, { key:'factura_condesa_serie', value: serie },
+  ] : [
     { key:'factura_desde', value: document.getElementById('fx-desde').value || '' },
     { key:'factura_cp', value: cp }, { key:'factura_clave_prod', value: clave },
     { key:'factura_serie', value: document.getElementById('fx-serie').value.trim().toUpperCase() },
